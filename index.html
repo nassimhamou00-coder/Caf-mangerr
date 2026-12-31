@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAFÉ MANAGER</title>
+<meta name="claude:search" content="Application de gestion de café en français : produits et prix, tables avec additions, encaissement en DZD, ventes du jour et sauvegarde des données. Conçue pour téléphone.">
+<meta name="theme-color" content="#4a2c1d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+:root{color-scheme:light;--brun:#4a2c1d;--creme:#f7f2ec;--carte:#fff;--texte:#241813;--gris:#7a6b62;--ligne:#e8ded5;--accent:#b96b2c;--vert:#1f7a4d;--rouge:#b3372f}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,Roboto,sans-serif;background:var(--creme);color:var(--texte);font-size:16px;padding-bottom:84px}
+header{position:sticky;top:0;z-index:5;background:var(--brun);color:#fff;padding:14px 16px;font-weight:700;display:flex;align-items:center;gap:10px}
+header button{background:rgba(255,255,255,.15);color:#fff;border:0;border-radius:10px;padding:8px 12px;font-size:15px}
+main{max-width:640px;margin:0 auto;padding:14px}
+h2{font-size:15px;margin:18px 0 8px;color:var(--gris);text-transform:uppercase;letter-spacing:.04em}
+.carte{background:var(--carte);border:1px solid var(--ligne);border-radius:14px;padding:14px;margin-bottom:10px}
+.ligne{display:flex;align-items:center;gap:10px}.ligne>.grand{flex:1;min-width:0;overflow-wrap:anywhere}
+.petit{font-size:13px;color:var(--gris)}
+.chiffre{font-size:30px;font-weight:800}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px}.stats .large{grid-column:1/-1}
+.grille{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
+.tuile{background:var(--carte);border:1px solid var(--ligne);border-radius:14px;padding:12px 8px;min-height:78px;text-align:center;font:inherit;color:inherit;overflow-wrap:anywhere}
+.tuile.occupee{background:#fdf0e2;border-color:var(--accent)}
+.tuile:active,.btn:active{transform:scale(.97)}
+.btn{display:inline-block;border:0;border-radius:12px;padding:12px 16px;min-height:46px;font:inherit;font-weight:600;background:var(--brun);color:#fff}
+.btn.clair{background:#efe6de;color:var(--brun)}.btn.vert{background:var(--vert)}.btn.rouge{background:#fbeceb;color:var(--rouge)}
+.btn.bloc{display:block;width:100%;margin-top:8px}
+.btn:disabled{opacity:.4}
+.qte{width:44px;height:44px;border-radius:12px;border:0;background:#efe6de;font-size:22px;color:var(--brun);flex:none}
+input,select,textarea{width:100%;font:inherit;padding:12px;border:1px solid var(--ligne);border-radius:12px;background:#fff;color:var(--texte);margin:4px 0 10px}
+label{font-size:14px;color:var(--gris)}
+.vide{text-align:center;color:var(--gris);padding:24px 10px}
+.alerte{background:#fff4d6;border:1px solid #e7c768;border-radius:12px;padding:12px;margin-bottom:10px;font-size:14px}
+nav{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--ligne);display:grid;grid-template-columns:repeat(4,1fr);z-index:5}
+nav button{border:0;background:none;padding:10px 2px 12px;font:inherit;font-size:12px;color:var(--gris)}
+nav button span{display:block;font-size:22px;line-height:1.3}
+nav button.actif{color:var(--brun);font-weight:700}
+#fond{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:10;display:flex;align-items:flex-end;justify-content:center}
+#fond[hidden]{display:none}
+#boite{background:#fff;width:100%;max-width:640px;border-radius:18px 18px 0 0;padding:18px;max-height:90vh;overflow:auto}
+#boite h3{margin-bottom:10px}
+#message{position:fixed;left:16px;right:16px;bottom:92px;background:#241813;color:#fff;padding:12px;border-radius:12px;text-align:center;z-index:20}
+#message[hidden]{display:none}
+</style>
+</head>
+<body>
+<header id="entete">☕ CAFÉ MANAGER</header>
+<main id="vue"></main>
+<nav id="nav"></nav>
+<div id="fond" hidden><div id="boite" role="dialog" aria-modal="true"></div></div>
+<div id="message" hidden role="status"></div>
+<script>
+'use strict';
+const CLE='cafe-manager-v1';
+const CATS=['Cafés','Boissons','Snacks','Autres'];
+const vide=()=>({app:'cafe-manager',version:1,produits:[],tables:[],ventes:[],derniereSauvegarde:null});
+let alerteStockage='';
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const dzd=n=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,' ')+' DZD';
+const somme=lignes=>lignes.reduce((t,l)=>t+l.prix*l.qte,0);
+const jour=t=>{const d=new Date(t);return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate()};
+const heure=t=>new Date(t).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
+
+/* ---------- Données ---------- */
+// Vérifie et reconstruit les données (chargement et restauration)
+function valider(d){
+  const non=()=>{throw new Error('Fichier de sauvegarde non valide')};
+  if(!d||d.app!=='cafe-manager'||d.version!==1)non();
+  const liste=x=>Array.isArray(x)?x:non();
+  const txt=x=>typeof x==='string'?x:non();
+  const ent=(x,min)=>Number.isSafeInteger(x)&&x>=min?x:non();
+  const lignes=x=>liste(x).map(l=>({pid:txt(l.pid),nom:txt(l.nom),prix:ent(l.prix,0),qte:ent(l.qte,1)}));
+  return {app:'cafe-manager',version:1,
+    produits:liste(d.produits).map(p=>({id:txt(p.id),nom:txt(p.nom),cat:CATS.includes(p.cat)?p.cat:'Autres',prix:ent(p.prix,0)})),
+    tables:liste(d.tables).map(t=>({id:txt(t.id),nom:txt(t.nom),lignes:lignes(t.lignes)})),
+    ventes:liste(d.ventes).map(v=>({id:txt(v.id),table:txt(v.table),lignes:lignes(v.lignes),total:ent(v.total,0),date:ent(v.date,0),annulee:!!v.annulee})),
+    derniereSauvegarde:Number.isSafeInteger(d.derniereSauvegarde)?d.derniereSauvegarde:null};
+}
+function charger(){
+  let brut=null;
+  try{brut=localStorage.getItem(CLE)}catch(e){alerteStockage='Stockage indisponible : les données seront perdues à la fermeture.';return vide()}
+  if(!brut)return vide();
+  try{return valider(JSON.parse(brut))}
+  catch(e){
+    try{localStorage.setItem(CLE+'-illisible',brut)}catch(_){}
+    alerteStockage='Données illisibles (copie conservée). Restaurez une sauvegarde.';return vide();
+  }
+}
+let db=charger();
+function enregistrer(){
+  try{localStorage.setItem(CLE,JSON.stringify(db))}
+  catch(e){alerteStockage='⚠️ Enregistrement impossible. Exportez une sauvegarde maintenant.'}
+}
+addEventListener('storage',e=>{if(e.key===CLE){db=charger();afficher()}});
+if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
+
+/* ---------- Interface ---------- */
+let page='accueil', tableId=null;
+const $=s=>document.querySelector(s);
+function toast(m){const b=$('#message');b.textContent=m;b.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>b.hidden=true,2500)}
+function ouvrir(html){$('#boite').innerHTML=html;$('#fond').hidden=false}
+function fermer(){$('#fond').hidden=true;$('#boite').innerHTML=''}
+function confirmer(titre,texte,oui,action){
+  ouvrir(`<h3>${esc(titre)}</h3><p>${esc(texte)}</p><button class="btn bloc" id="oui">${esc(oui)}</button><button class="btn clair bloc" data-act="fermer">Annuler</button>`);
+  $('#oui').onclick=()=>{fermer();action();enregistrer();afficher()};
+}
+const PAGES={accueil:['📊','Accueil'],tables:['🪑','Tables'],produits:['☕','Produits'],sauvegarde:['💾','Sauvegarde']};
+
+const vues={
+  accueil(){
+    const auj=db.ventes.filter(v=>jour(v.date)===jour(Date.now()));
+    const ok=auj.filter(v=>!v.annulee);
+    const occ=db.tables.filter(t=>t.lignes.length);
+    const top={};ok.forEach(v=>v.lignes.forEach(l=>top[l.nom]=(top[l.nom]||0)+l.qte));
+    const tri=Object.entries(top).sort((a,b)=>b[1]-a[1]).slice(0,5);
+    const rappel=db.ventes.length&&(!db.derniereSauvegarde||Date.now()-db.derniereSauvegarde>864e5);
+    return `${rappel?'<div class="alerte">Pensez à exporter une sauvegarde (onglet 💾).</div>':''}
+    <div class="stats">
+      <div class="carte large"><div class="petit">Ventes encaissées aujourd'hui</div><div class="chiffre" id="total-jour">${dzd(ok.reduce((t,v)=>t+v.total,0))}</div></div>
+      <div class="carte"><div class="petit">Additions payées</div><div class="chiffre">${ok.length}</div></div>
+      <div class="carte"><div class="petit">En cours (${occ.length} table${occ.length>1?'s':''})</div><strong id="en-cours">${dzd(occ.reduce((t,x)=>t+somme(x.lignes),0))}</strong></div>
+    </div>
+    ${tri.length?`<h2>Meilleures ventes du jour</h2><div class="carte">${tri.map(([n,q])=>`<div class="ligne"><span class="grand">${esc(n)}</span><strong>${q}</strong></div>`).join('')}</div>`:''}
+    <h2>Paiements du jour</h2>
+    ${auj.length?auj.slice().reverse().map(v=>`<div class="carte ligne"><div class="grand"><strong>${esc(v.table)}</strong> · ${v.annulee?'<s>'+dzd(v.total)+'</s> annulée':dzd(v.total)}<div class="petit">${heure(v.date)} — ${v.lignes.map(l=>l.qte+'× '+esc(l.nom)).join(', ')}</div></div>${v.annulee?'':`<button class="btn rouge" data-act="annuler-vente" data-id="${esc(v.id)}">Annuler</button>`}</div>`).join(''):'<div class="vide">Aucun paiement aujourd\'hui.</div>'}`;
+  },
+  tables(){
+    const t=db.tables.find(x=>x.id===tableId);
+    if(t)return detailTable(t);
+    tableId=null;
+    return `<button class="btn bloc" data-act="nouvelle-table" style="margin:0 0 12px">+ Nouvelle table</button>
+    ${db.tables.length?`<div class="grille">${db.tables.map(t=>`<button class="tuile ${t.lignes.length?'occupee':''}" data-act="voir-table" data-id="${esc(t.id)}"><strong>${esc(t.nom)}</strong><div class="petit">${t.lignes.length?dzd(somme(t.lignes)):'Libre'}</div></button>`).join('')}</div>`:'<div class="vide">Aucune table. Créez la première.</div>'}`;
+  },
+  produits(){
+    return `<button class="btn bloc" data-act="produit" style="margin:0">+ Nouveau produit</button>
+    ${db.produits.length?CATS.map(c=>{const l=db.produits.filter(p=>p.cat===c);return l.length?`<h2>${c}</h2>`+l.map(p=>`<div class="carte ligne"><div class="grand"><strong>${esc(p.nom)}</strong><div class="petit">${dzd(p.prix)}</div></div><button class="btn clair" data-act="produit" data-id="${esc(p.id)}">Modifier</button></div>`).join(''):''}).join(''):'<div class="vide">Aucun produit.<br><button class="btn clair bloc" data-act="exemples">Ajouter des exemples (prix à vérifier)</button></div>'}`;
+  },
+  sauvegarde(){
+    return `<div class="carte"><strong>Exporter</strong><p class="petit">Dernière : ${db.derniereSauvegarde?new Date(db.derniereSauvegarde).toLocaleString('fr-FR'):'jamais'}. Gardez le fichier hors du téléphone (e-mail, clé USB…).</p>
+      <button class="btn bloc" data-act="exporter">Exporter la sauvegarde</button><button class="btn clair bloc" data-act="copier">Copier la sauvegarde (texte)</button></div>
+    <div class="carte"><strong>Restaurer</strong><p class="petit">Remplace toutes les données actuelles.</p>
+      <label for="fichier">Fichier de sauvegarde</label><input type="file" id="fichier" accept=".json,application/json,text/plain">
+      <label for="colle">Ou collez le texte ici</label><textarea id="colle" rows="3"></textarea>
+      <button class="btn clair bloc" data-act="restaurer-texte">Restaurer le texte collé</button></div>`;
+  }
+};
+function detailTable(t){
+  const menu=CATS.map(c=>{const l=db.produits.filter(p=>p.cat===c);return l.length?`<h2>${c}</h2><div class="grille">${l.map(p=>`<button class="tuile" data-act="ajouter" data-id="${esc(p.id)}"><strong>${esc(p.nom)}</strong><div class="petit">${dzd(p.prix)}</div></button>`).join('')}</div>`:''}).join('');
+  return `<div class="carte">
+    ${t.lignes.length?t.lignes.map((l,i)=>`<div class="ligne" style="margin-bottom:8px"><div class="grand">${esc(l.nom)}<div class="petit">${l.qte} × ${dzd(l.prix)} = ${dzd(l.qte*l.prix)}</div></div><button class="qte" data-act="moins" data-i="${i}" aria-label="Retirer">−</button><strong>${l.qte}</strong><button class="qte" data-act="plus" data-i="${i}" aria-label="Ajouter">+</button></div>`).join(''):'<div class="vide">Touchez un produit pour l\'ajouter.</div>'}
+    <div class="ligne"><span class="grand">Total</span><span class="chiffre" id="total-table">${dzd(somme(t.lignes))}</span></div>
+    <button class="btn vert bloc" data-act="encaisser" ${t.lignes.length?'':'disabled'}>Encaisser</button></div>
+  ${menu||'<div class="vide">Ajoutez d\'abord des produits (onglet ☕).</div>'}
+  <button class="btn rouge bloc" data-act="${t.lignes.length?'vider':'supprimer-table'}" style="margin-top:20px">${t.lignes.length?'Annuler la commande':'Supprimer la table'}</button>`;
+}
+function afficher(){
+  const t=page==='tables'&&db.tables.find(x=>x.id===tableId);
+  $('#entete').innerHTML=t?`<button data-act="retour">← Tables</button> ${esc(t.nom)}`:'☕ CAFÉ MANAGER';
+  $('#vue').innerHTML=(alerteStockage?`<div class="alerte">${esc(alerteStockage)}</div>`:'')+vues[page]();
+  $('#nav').innerHTML=Object.entries(PAGES).map(([k,[i,n]])=>`<button class="${k===page?'actif':''}" data-act="aller" data-page="${k}"><span>${i}</span>${n}</button>`).join('');
+  const f=$('#fichier');
+  if(f)f.onchange=()=>{const x=f.files[0];if(x)x.text().then(restaurer).catch(()=>toast('Lecture impossible'));f.value=''};
+}
+
+/* ---------- Formulaires ---------- */
+function formulaireProduit(id){
+  const p=db.produits.find(x=>x.id===id);
+  ouvrir(`<h3>${p?'Modifier le produit':'Nouveau produit'}</h3><form id="f" novalidate>
+    <label for="nom">Nom</label><input id="nom" maxlength="40" value="${p?esc(p.nom):''}">
+    <label for="cat">Catégorie</label><select id="cat">${CATS.map(c=>`<option ${p&&p.cat===c?'selected':''}>${c}</option>`).join('')}</select>
+    <label for="prix">Prix (DZD)</label><input id="prix" inputmode="numeric" value="${p?p.prix:''}">
+    <button class="btn bloc">Enregistrer</button>
+    ${p?`<button type="button" class="btn rouge bloc" data-act="supprimer-produit" data-id="${esc(p.id)}">Supprimer</button>`:''}
+    <button type="button" class="btn clair bloc" data-act="fermer">Fermer</button></form>`);
+  $('#f').onsubmit=e=>{
+    e.preventDefault();
+    const nom=$('#nom').value.trim(), prix=$('#prix').value.trim();
+    if(!nom)return toast('Saisissez un nom');
+    if(!/^\d{1,7}$/.test(prix)||+prix<1)return toast('Prix : nombre entier positif');
+    const v={nom,cat:$('#cat').value,prix:+prix};
+    if(p)Object.assign(db.produits.find(x=>x.id===id)||{},v);else db.produits.push({id:uid(),...v});
+    fermer();enregistrer();afficher();
+  };
+}
+function formulaireTable(){
+  ouvrir(`<h3>Nouvelle table</h3><form id="f"><label for="nom">Nom</label><input id="nom" maxlength="30" value="Table ${db.tables.length+1}">
+    <button class="btn bloc">Créer</button><button type="button" class="btn clair bloc" data-act="fermer">Fermer</button></form>`);
+  $('#f').onsubmit=e=>{
+    e.preventDefault();const nom=$('#nom').value.trim();
+    if(!nom)return toast('Saisissez un nom');
+    if(db.tables.some(t=>t.nom.toLowerCase()===nom.toLowerCase()))return toast('Ce nom existe déjà');
+    db.tables.push({id:uid(),nom,lignes:[]});fermer();enregistrer();afficher();
+  };
+}
+function encaisser(t){
+  const total=somme(t.lignes);
+  ouvrir(`<h3>${esc(t.nom)} — ${dzd(total)}</h3><label for="recu">Montant reçu (facultatif)</label><input id="recu" inputmode="numeric">
+    <p id="rendu" style="margin-bottom:8px"></p><button class="btn vert bloc" id="valider">Confirmer le paiement</button><button class="btn clair bloc" data-act="fermer">Annuler</button>`);
+  const lire=()=>$('#recu').value.replace(/\s/g,'');
+  const insuffisant=()=>lire()!==''&&!(/^\d+$/.test(lire())&&+lire()>=total);
+  $('#recu').oninput=()=>{$('#rendu').textContent=lire()===''?'':insuffisant()?'Montant insuffisant':'Monnaie à rendre : '+dzd(+lire()-total);$('#valider').disabled=insuffisant()};
+  $('#valider').onclick=()=>{
+    const cible=db.tables.find(x=>x.id===t.id);
+    if(insuffisant()||!cible||!cible.lignes.length)return;
+    db.ventes.push({id:uid(),table:cible.nom,lignes:cible.lignes,total:somme(cible.lignes),date:Date.now(),annulee:false});
+    cible.lignes=[];tableId=null;fermer();enregistrer();afficher();toast('Paiement enregistré ✓');
+  };
+}
+
+/* ---------- Sauvegarde ---------- */
+let telechargements=null;
+if(window.claude&&window.claude.use)window.claude.use('downloads').then(d=>telechargements=d).catch(()=>{});
+const contenu=()=>JSON.stringify({...db,derniereSauvegarde:Date.now()});
+function sauvegardeFaite(m){db.derniereSauvegarde=Date.now();enregistrer();afficher();toast(m)}
+async function exporter(){
+  const nom='cafe-manager-'+new Date().toISOString().slice(0,10)+'.json', data=contenu();
+  try{
+    if(telechargements)await telechargements.save({filename:nom,data});
+    else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download=nom;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),10000)}
+    sauvegardeFaite('Sauvegarde exportée : vérifiez vos téléchargements');
+  }catch(e){toast('Export annulé ou impossible. Essayez « Copier ».')}
+}
+function copier(){
+  const p=navigator.clipboard?navigator.clipboard.writeText(contenu()):Promise.reject();
+  p.then(()=>sauvegardeFaite('Texte copié : collez-le en lieu sûr')).catch(()=>toast('Copie impossible'));
+}
+function restaurer(texte){
+  let d;try{d=valider(JSON.parse(texte))}catch(e){return toast('Fichier de sauvegarde non valide')}
+  confirmer('Restaurer ?',`${d.produits.length} produit(s), ${d.tables.length} table(s), ${d.ventes.length} vente(s). Les données actuelles seront remplacées.`,'Remplacer mes données',()=>{db=d;tableId=null;alerteStockage='';toast('Sauvegarde restaurée ✓')});
+}
+
+/* ---------- Actions ---------- */
+document.addEventListener('click',e=>{
+  if(e.target.id==='fond')return fermer();
+  const b=e.target.closest('[data-act]');if(!b)return;
+  const {act,id}=b.dataset, t=db.tables.find(x=>x.id===tableId), i=+b.dataset.i;
+  const maj=()=>{enregistrer();afficher()};
+  switch(act){
+    case 'aller':page=b.dataset.page;tableId=null;afficher();scrollTo(0,0);break;
+    case 'fermer':fermer();break;
+    case 'retour':tableId=null;afficher();break;
+    case 'voir-table':tableId=id;afficher();scrollTo(0,0);break;
+    case 'nouvelle-table':formulaireTable();break;
+    case 'produit':formulaireProduit(id);break;
+    case 'exemples':
+      [['Café noir','Cafés',50],['Café crème','Cafés',70],['Thé','Cafés',40],['Eau minérale','Boissons',40],['Soda','Boissons',80],['Jus','Boissons',100],['Croissant','Snacks',40]].forEach(([nom,cat,prix])=>db.produits.push({id:uid(),nom,cat,prix}));maj();break;
+    case 'supprimer-produit':confirmer('Supprimer le produit ?','Les ventes déjà enregistrées ne changent pas.','Supprimer',()=>db.produits=db.produits.filter(p=>p.id!==id));break;
+    case 'ajouter':{
+      const p=db.produits.find(x=>x.id===id);if(!t||!p)break;
+      const l=t.lignes.find(x=>x.pid===p.id&&x.prix===p.prix&&x.nom===p.nom);
+      if(l)l.qte++;else t.lignes.push({pid:p.id,nom:p.nom,prix:p.prix,qte:1});
+      maj();toast(p.nom+' ajouté');break}
+    case 'plus':t.lignes[i].qte++;maj();break;
+    case 'moins':if(--t.lignes[i].qte<1)t.lignes.splice(i,1);maj();break;
+    case 'vider':confirmer('Annuler la commande ?','Aucun paiement ne sera enregistré.','Oui, vider la table',()=>t.lignes=[]);break;
+    case 'supprimer-table':confirmer('Supprimer la table ?',t.nom,'Supprimer',()=>{db.tables=db.tables.filter(x=>x.id!==t.id);tableId=null});break;
+    case 'encaisser':encaisser(t);break;
+    case 'annuler-vente':confirmer('Annuler ce paiement ?','Il sera retiré du total du jour.','Oui, annuler le paiement',()=>{const v=db.ventes.find(x=>x.id===id);if(v)v.annulee=true});break;
+    case 'exporter':exporter();break;
+    case 'copier':copier();break;
+    case 'restaurer-texte':restaurer($('#colle').value);break;
+  }
+});
+// Rafraîchit « aujourd'hui » au retour dans l'application
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&page==='accueil')afficher()});
+afficher();
+if('serviceWorker' in navigator&&location.protocol.startsWith('http')&&!window.claude)navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
